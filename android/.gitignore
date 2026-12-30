@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+*.keystore
+*.apk
+# copied from apps/web/dist by ci/copy-site.sh
+app/src/main/assets/www/

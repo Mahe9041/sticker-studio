@@ -1,0 +1,160 @@
+# Belongs in .github/workflows/android.yml
+name: Android app
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Put the built site in the app
+        run: sh android/ci/copy-site.sh site
+
+      # A throwaway key, never for a store. It lives only in this repository's Actions cache, so updates install over each other
+      # for as long as the cache does (GitHub drops caches that nobody used for a week).
+      - name: Find the test key
+        id: key
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/test-key/debug.keystore
+          key: android-test-key-v1
+      - name: Make a test key
+        if: steps.key.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-key"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test-key/debug.keystore" -storetype PKCS12 -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Sticker Studio test key"
+          echo "::warning::New test key. Phones must uninstall the old test app before this one installs."
+      - name: Keep the test key
+        if: steps.key.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/test-key/debug.keystore
+          key: android-test-key-v1
+
+      - name: Unit tests, lint, APKs
+        working-directory: android
+        run: |
+          export TEST_KEYSTORE="$RUNNER_TEMP/test-key/debug.keystore"
+          sh ./gradlew --no-daemon --stacktrace -PappBuild="$GITHUB_RUN_NUMBER" \
+            :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: The app must not have internet access
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/sticker-studio-test.apk
+          cp android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk out/smoke-test.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          "$tools/aapt2" dump permissions out/sticker-studio-test.apk | tee permissions.txt
+          grep -q "package: io.github.mahe9041.stickerstudio" permissions.txt
+          if grep -q "android.permission.INTERNET" permissions.txt; then echo "::error::INTERNET permission found"; exit 1; fi
+          "$tools/apksigner" verify --print-certs out/sticker-studio-test.apk
+          ls -l out
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: sticker-studio-test-apk
+          path: out/sticker-studio-test.apk
+          if-no-files-found: error
+      - name: Upload the test APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-test-apk
+          path: out/smoke-test.apk
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-reports
+          path: android/app/build/reports
+          retention-days: 14
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: sticker-studio-test-apk
+          path: out
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoke-test-apk
+          path: out
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run the app on Android 14
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis # an image that allows `adb root`; the Play Store image does not
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash android/ci/emulator.sh out shots
+      - name: Upload screenshots and log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-screenshots
+          path: shots
+
+  publish:
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sticker-studio-test-apk
+          path: out
+      - name: Put the APK in the android-test prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "Test build of the Sticker Studio app for Android 7 and newer. Not a store release."
+            echo
+            echo "- Build $GITHUB_RUN_NUMBER from commit $GITHUB_SHA"
+            echo "- SHA-256: $(sha256sum out/sticker-studio-test.apk | cut -d' ' -f1)"
+            echo "- The app has no internet permission. Photos cannot leave the phone through it."
+            echo "- If Android says the app conflicts with an installed one, the test key changed: uninstall the old app first. Packs kept inside it are lost."
+          } > notes.md
+          if gh release view android-test >/dev/null 2>&1; then
+            gh release edit android-test --prerelease --title "Sticker Studio for Android (test)" --notes-file notes.md
+          else
+            gh release create android-test --prerelease --target "$GITHUB_SHA" --title "Sticker Studio for Android (test)" --notes-file notes.md
+          fi
+          gh release upload android-test out/sticker-studio-test.apk --clobber

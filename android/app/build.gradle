@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+def testKey = providers.environmentVariable('TEST_KEYSTORE').orNull
+
+android {
+    namespace = 'io.github.mahe9041.stickerstudio'
+    compileSdk = 36
+    enableKotlin = false // no Kotlin here, so its library stays out of the APK
+
+    defaultConfig {
+        applicationId = 'io.github.mahe9041.stickerstudio'
+        minSdk = 24
+        targetSdk = 36
+        versionCode = Integer.parseInt(providers.gradleProperty('appBuild').getOrElse('1'))
+        versionName = "0.2.${versionCode}"
+        testInstrumentationRunner = 'io.github.mahe9041.stickerstudio.SmokeTest'
+    }
+
+    signingConfigs {
+        debug {
+            // CI keeps one test key, so a new APK installs over the old one. Without it, Gradle uses the computer's own debug key.
+            if (testKey) {
+                storeFile = file(testKey)
+                storePassword = 'android'
+                keyAlias = 'androiddebugkey'
+                keyPassword = 'android'
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+    }
+}
+
+dependencies {
+    // The app itself has no libraries. This one is for the unit tests only.
+    testImplementation 'junit:junit:4.13.2'
+}
+
+def site = file('src/main/assets/www/index.html')
+tasks.named('preBuild') {
+    doFirst {
+        if (!site.exists()) throw new GradleException('The site is missing. Run: npm run build && sh android/ci/copy-site.sh')
+    }
+}

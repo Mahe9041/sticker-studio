@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Stands in for WhatsApp, which normally defines this permission. Android refuses everyone when nobody defines it.
+         For emulators only: this test app cannot be installed next to the real WhatsApp. -->
+    <permission android:name="com.whatsapp.sticker.READ" android:protectionLevel="signature" />
+</manifest>
