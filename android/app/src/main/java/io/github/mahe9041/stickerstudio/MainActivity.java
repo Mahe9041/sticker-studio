@@ -390,6 +390,7 @@ public final class MainActivity extends Activity {
     }
 
     /** Android 12 and older. Newer versions use the callback registered in onCreate. */
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
         back();
