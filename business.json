@@ -1,0 +1,5 @@
+{
+  "note": "whatsapp: digits with country code, e.g. 919876543210. email: a normal address. While both are empty the business page says orders are not open and shows no contact button.",
+  "price": { "fromInr": 999, "label": "trial price" },
+  "contact": { "whatsapp": "", "email": "" }
+}
